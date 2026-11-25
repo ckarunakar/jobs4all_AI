@@ -57,6 +57,28 @@
   --panel-1: #eef4ff;
   --panel-2: #f3efff;
 
+  /* Hero band (the one deep-blue surface; everything else stays light).
+     Base stops, the radial glow, and the two decorative shapes. */
+  --hero-1: #0b397f;
+  --hero-2: #0759b7;
+  --hero-3: #0c347e;
+  /* Darkened from the #0875cf in the source design: at that value the glow's
+     brightest point cleared AA for no small text but pure white. */
+  --hero-glow-1: #0a5fae;
+  --hero-glow-2: #0756ad;
+  --hero-arc-1: #0877cb;
+  --hero-arc-2: #0695e8;
+  --hero-wave-1: #078dd9;
+  --hero-wave-2: #1ab9eb;
+
+  /* Hero ink (light-on-dark; checked by lib/design/contrast.test.ts) */
+  --hero-foreground: #ffffff;
+  --hero-muted: #c8dcf7;
+  --hero-check: #6ee7b7;
+  --hero-headline-1: #ffffff;
+  --hero-headline-2: #a5e8ff;
+  --hero-headline-3: #86daf8;
+
   /* Score fills (bars, rings) */
   --excellent: #10b981;
   --recommended: #22c55e;
@@ -105,6 +127,25 @@
     var(--wash-3) 100%
   );
   --gradient-panel: linear-gradient(120deg, var(--panel-1), var(--panel-2));
+  --gradient-hero:
+    radial-gradient(
+      ellipse at 42% 80%,
+      var(--hero-glow-1) 0%,
+      var(--hero-glow-2) 35%,
+      transparent 72%
+    ),
+    linear-gradient(
+      115deg,
+      var(--hero-1) 0%,
+      var(--hero-2) 48%,
+      var(--hero-3) 100%
+    );
+  --gradient-hero-headline: linear-gradient(
+    90deg,
+    var(--hero-headline-1) 0%,
+    var(--hero-headline-2) 55%,
+    var(--hero-headline-3) 100%
+  );
 }
 
 @theme inline {
@@ -163,6 +204,10 @@
   --color-scale-possible: var(--scale-possible);
   --color-danger-border: var(--danger-border);
 
+  --color-hero-foreground: var(--hero-foreground);
+  --color-hero-muted: var(--hero-muted);
+  --color-hero-check: var(--hero-check);
+
   --color-ring: var(--ring);
 
   --font-sans: var(--font-outfit), ui-sans-serif, system-ui, sans-serif;
@@ -200,6 +245,63 @@
   -webkit-background-clip: text;
   background-clip: text;
   color: transparent;
+}
+@utility text-gradient-hero {
+  background-image: var(--gradient-hero-headline);
+  -webkit-background-clip: text;
+  background-clip: text;
+  color: transparent;
+}
+
+/* ITJobCafe AI — hero background. A class rather than a @utility: the two
+   decorative shapes are pseudo-elements, and `isolation` keeps their negative
+   z-index behind the band instead of punching through to the page. */
+.hero {
+  position: relative;
+  isolation: isolate;
+  overflow: hidden;
+  background: var(--gradient-hero);
+}
+
+/* Top curved blue shape. */
+.hero::before {
+  content: "";
+  position: absolute;
+  z-index: -1;
+  top: -230px;
+  left: 24%;
+  width: 72%;
+  height: 320px;
+  background: linear-gradient(120deg, var(--hero-arc-1), var(--hero-arc-2));
+  border-radius: 0 0 55% 55%;
+  transform: rotate(-9deg);
+  pointer-events: none;
+}
+
+/* Bottom cyan wave. */
+.hero::after {
+  content: "";
+  position: absolute;
+  z-index: -1;
+  bottom: -190px;
+  left: -130px;
+  width: 780px;
+  height: 290px;
+  background: linear-gradient(110deg, var(--hero-wave-1), var(--hero-wave-2));
+  border-radius: 50%;
+  transform: rotate(11deg);
+  pointer-events: none;
+}
+
+@media (max-width: 768px) {
+  .hero::before {
+    left: 20%;
+    width: 110%;
+  }
+  .hero::after {
+    left: -180px;
+    width: 600px;
+  }
 }
 
 html {

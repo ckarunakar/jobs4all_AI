@@ -35,10 +35,7 @@ export async function extractResumeText(
   if (type === "pdf") {
     const parser = new PDFParse({ data: new Uint8Array(buffer) });
     try {
-      // pageJoiner "" turns off pdf-parse's default "-- 1 of 1 --" page markers.
-      // Without this, an image-only PDF "extracts" to that marker alone, which
-      // looks like real text and skips the no-text warning.
-      const result = await parser.getText({ pageJoiner: "" });
+      const result = await parser.getText();
       return tidy(result.text ?? "");
     } finally {
       await parser.destroy();

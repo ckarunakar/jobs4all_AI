@@ -20,9 +20,22 @@ export function Eyebrow({
   );
 }
 
-/** Headline-gradient text run. */
-export function GradientText({ children }: { children: React.ReactNode }) {
-  return <span className="text-gradient">{children}</span>;
+/**
+ * Headline-gradient text run. `tone="hero"` swaps to the white-to-cyan ramp,
+ * which is the readable one on the deep-blue hero band.
+ */
+export function GradientText({
+  children,
+  tone = "light",
+}: {
+  children: React.ReactNode;
+  tone?: "light" | "hero";
+}) {
+  return (
+    <span className={tone === "hero" ? "text-gradient-hero" : "text-gradient"}>
+      {children}
+    </span>
+  );
 }
 
 /** Shorter inner-page hero on the page wash (AI Tools, How It Works, FAQ). */

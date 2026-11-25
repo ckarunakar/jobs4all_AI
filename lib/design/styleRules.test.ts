@@ -1,16 +1,21 @@
 import { test } from "node:test";
 import assert from "node:assert/strict";
 import { readdirSync, readFileSync, statSync } from "node:fs";
-import { join } from "node:path";
+import { join, sep } from "node:path";
 
-/** Every .ts/.tsx path under the given repo-relative dirs (recursive). */
+/**
+ * Every .ts/.tsx path under the given repo-relative dirs (recursive), always
+ * with forward slashes so the EXCLUDED and ART_2PX literals below match on
+ * Windows too — `join` would otherwise hand back backslashes and silently
+ * disarm every exemption.
+ */
 function filesUnder(...dirs: string[]): string[] {
   const out: string[] = [];
   const walk = (p: string) => {
     if (statSync(p).isDirectory()) {
       for (const name of readdirSync(p)) walk(join(p, name));
     } else if (/\.tsx?$/.test(p)) {
-      out.push(p);
+      out.push(p.split(sep).join("/"));
     }
   };
   for (const d of dirs) walk(d);

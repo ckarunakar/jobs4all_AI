@@ -53,6 +53,24 @@ test("badge text passes AA on its own 12% tint", () => {
     assert.ok(ratio(token(`${k}-text`), over(token(k), 0.12)) >= 4.5, k);
   assert.ok(ratio(token("danger"), over(token("danger"), 0.1)) >= 4.5, "danger");
 });
+// The hero band is the one dark surface, so its ink is checked against the
+// blue it actually sits on rather than the light SURFACES above.
+// hero-glow-1 is the lightest point of the band, so it is the binding stop:
+// clearing it clears the rest.
+const HERO = ["hero-1", "hero-2", "hero-3", "hero-glow-1", "hero-glow-2"];
+
+test("hero body ink passes AA on every stop of the hero band", () => {
+  for (const t of ["hero-foreground", "hero-muted"])
+    for (const s of HERO)
+      assert.ok(ratio(token(t), token(s)) >= 4.5, `${t} on ${s}`);
+});
+test("hero headline stops and check icon pass 3:1 on the hero band", () => {
+  for (let h = 1; h <= 3; h++)
+    for (const s of HERO)
+      assert.ok(ratio(token(`hero-headline-${h}`), token(s)) >= 3, `hero-headline-${h} on ${s}`);
+  for (const s of HERO)
+    assert.ok(ratio(token("hero-check"), token(s)) >= 3, `hero-check on ${s}`);
+});
 test("large text passes 3:1: banner on every stop, headline stops on the wash", () => {
   for (let i = 1; i <= 4; i++) assert.ok(ratio("#ffffff", token(`banner-${i}`)) >= 3, `banner-${i}`);
   for (let h = 1; h <= 4; h++) for (let w = 1; w <= 3; w++)
