@@ -322,6 +322,9 @@ export async function fetchJobListings(
   return rows.map(mapRow).filter((j): j is JobListing => j !== null);
 }
 
+/** Cap on typed city search text: escaping can double it and the bound parameter holds 200. */
+const MAX_CITY_SEARCH_LEN = 80;
+
 /** Popular city + state pairs surfaced first in the filter panel (before the user types). */
 const POPULAR_CITIES: CityOption[] = [
   { city: "San Francisco", state: "CA" },
@@ -385,9 +388,10 @@ export async function fetchFilterOptions(
   const present = new Set(commonRes.recordset.map((r) => cityLabel(r)));
   const commonCities = POPULAR_CITIES.filter((c) => present.has(cityLabel(c)));
 
-  // City autocomplete (contains match on "City, ST"), capped.
+  // City autocomplete (typed text matches "City, ST" or "City ST"), capped.
   const cities: CityOption[] = [];
-  const q = citySearch ? normalizeCityQuery(citySearch) : "";
+  const trimmedSearch = citySearch?.trim().slice(0, MAX_CITY_SEARCH_LEN);
+  const q = trimmedSearch ? normalizeCityQuery(trimmedSearch) : "";
   if (q) {
     const cityRes = await pool
       .request()
@@ -398,7 +402,8 @@ export async function fetchFilterOptions(
           WHERE ${IT_ONLY}
             AND city  IS NOT NULL AND LTRIM(RTRIM(city))  <> ''
             AND state IS NOT NULL AND LTRIM(RTRIM(state)) <> ''
-            AND CONCAT(city, ', ', state) LIKE @q ESCAPE '\\'
+            AND (CONCAT(LTRIM(RTRIM(city)), ', ', LTRIM(RTRIM(state))) LIKE @q ESCAPE '\\'
+              OR CONCAT(LTRIM(RTRIM(city)), ' ',  LTRIM(RTRIM(state))) LIKE @q ESCAPE '\\')
           ORDER BY city, state`,
       );
     const seen = new Set<string>();
