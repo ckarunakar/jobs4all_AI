@@ -134,11 +134,7 @@ The server decides the account from whatever cookie is current, so this is what 
 
 ### Left as today
 
-- **Sign-out** leaves the browser copy in place, as it does now. The next person on that browser:
-  - as a **guest**, sees the previous profile (today's behavior);
-  - **signing in**, gets their own server profile or a blank one, never the previous person's, thanks to the owner guard.
-
-  Clearing the browser copy on sign-out is a reasonable follow-up, but it would change visible website behavior, so it's out of scope.
+- **Sign-out:** covered by a follow-up design, `2026-11-29-city-state-guest-nav-signout-design.md` (section 4).
 - **The resume "remove" button** still removes the entry from the profile's list without deleting the stored file.
 
 ## Constraints

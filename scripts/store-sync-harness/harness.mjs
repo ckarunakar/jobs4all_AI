@@ -996,6 +996,21 @@ await scenario("Z1", "R15: a blank placeholder from a failed GET stays unowned, 
   check("A's server profile is unchanged", server.profiles[A]?.fullName === "Alice" && server.profiles[A]?.phone === "111" && !server.profiles[A]?.school, server.profiles[A]);
 });
 
+await scenario("AF", "résumé autofill: filled roles and skills reach the server and narrow the feed", async () => {
+  freshScenario({ cookieEmail: A, profiles: { [A]: filled("Alice") } });
+  setBlob({ statuses: {}, notes: {}, profile: filled("Alice", { email: A }), prefFilters: true, profileOwner: A, profileDirty: false });
+  mount({ sessionEmail: A, isLoggedIn: true });
+  check("hydrates", await waitFor(() => api?.hydrated));
+  calls = [];
+  api.updateProfile({ targetRoles: ["Software Engineer"], techStack: ["React", "TypeScript", "Node.js"] });
+  await sleep(20);
+  api.setUsePreferenceFilters(true);
+  await sleep(1500);
+  check("one PUT carrying the filled roles and skills", puts().length === 1 && puts()[0].body.profile.targetRoles[0] === "Software Engineer" && puts()[0].body.profile.techStack.length === 3, puts());
+  check("server has them", server.profiles[A]?.targetRoles?.[0] === "Software Engineer", server.profiles[A]);
+  check("the feed reloads with the new roles", jobFetches().some((c) => c.url.includes("prefRole=Software+Engineer")), jobFetches().map((c) => c.url));
+});
+
 unmount();
 const failed = results.filter((r) => !r.ok);
 console.log(`\n${results.length - failed.length}/${results.length} checks passed`);
