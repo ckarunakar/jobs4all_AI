@@ -19,6 +19,11 @@ import { getPool, sql } from "./sqlServer";
 import { stripHtml } from "@/lib/utils/text";
 import { classifyJobType, JOB_TYPE_CATEGORIES } from "@/lib/jobs/jobTypes";
 import type { JobFilters, JobListing } from "@/types/jobListing";
+import {
+  cityLabel,
+  normalizeCityQuery,
+  type CityOption,
+} from "@/lib/jobs/cityOption";
 
 const JOBS_TABLE = "ITJC_SCRAPPER.dbo.temp_tbl_Scrap_jobs";
 
@@ -317,33 +322,33 @@ export async function fetchJobListings(
   return rows.map(mapRow).filter((j): j is JobListing => j !== null);
 }
 
-/** Popular cities surfaced first in the filter panel (before the user types). */
-const COMMON_CITIES = [
-  "San Francisco",
-  "New York",
-  "Chicago",
-  "Boston",
-  "Seattle",
-  "Austin",
-  "Atlanta",
-  "Los Angeles",
-  "Washington",
-  "Dallas",
+/** Popular city + state pairs surfaced first in the filter panel (before the user types). */
+const POPULAR_CITIES: CityOption[] = [
+  { city: "San Francisco", state: "CA" },
+  { city: "New York", state: "NY" },
+  { city: "Chicago", state: "IL" },
+  { city: "Boston", state: "MA" },
+  { city: "Seattle", state: "WA" },
+  { city: "Austin", state: "TX" },
+  { city: "Atlanta", state: "GA" },
+  { city: "Los Angeles", state: "CA" },
+  { city: "Washington", state: "DC" },
+  { city: "Dallas", state: "TX" },
 ];
 
 export interface FilterOptions {
-  /** Common cities that actually exist in the data (shown first, in order). */
-  commonCities: string[];
-  /** City autocomplete matches for `citySearch` (empty when no search). */
-  cities: string[];
+  /** Popular { city, state } pairs that actually exist in the data (shown first, in order). */
+  commonCities: CityOption[];
+  /** { city, state } autocomplete matches for `citySearch` (empty when no search); only rows with a state are offered. */
+  cities: CityOption[];
   /** Distinct job_type values. */
   jobTypes: string[];
 }
 
 /**
- * Options for the filter panel: distinct job types, the common-city shortlist
- * (filtered to cities present in the data), and — when `citySearch` is given —
- * up to 20 matching city suggestions. All parameterized.
+ * Options for the filter panel: distinct job types, the popular-city shortlist
+ * (filtered to pairs present in the data), and — when `citySearch` is given —
+ * up to 20 matching { city, state } suggestions. All parameterized.
  */
 export async function fetchFilterOptions(
   citySearch?: string,
@@ -364,32 +369,46 @@ export async function fetchFilterOptions(
     presentCategories.has(c),
   );
 
-  // Which common cities exist in the data (bound params, fixed placeholders).
+  // Which popular pairs exist in the data (bound params, fixed placeholders).
   const commonReq = pool.request();
-  COMMON_CITIES.forEach((c, i) => commonReq.input(`c${i}`, sql.NVarChar(200), c));
-  const placeholders = COMMON_CITIES.map((_, i) => `@c${i}`).join(", ");
-  const commonRes = await commonReq.query<{ city: string }>(
-    `SELECT DISTINCT city FROM ${JOBS_TABLE}
+  POPULAR_CITIES.forEach((c, i) =>
+    commonReq.input(`c${i}`, sql.NVarChar(200), c.city),
+  );
+  const placeholders = POPULAR_CITIES.map((_, i) => `@c${i}`).join(", ");
+  const commonRes = await commonReq.query<{
+    city: string;
+    state: string | null;
+  }>(
+    `SELECT DISTINCT city, state FROM ${JOBS_TABLE}
       WHERE ${IT_ONLY} AND city IN (${placeholders})`,
   );
-  const present = new Set(commonRes.recordset.map((r) => String(r.city)));
-  const commonCities = COMMON_CITIES.filter((c) => present.has(c));
+  const present = new Set(commonRes.recordset.map((r) => cityLabel(r)));
+  const commonCities = POPULAR_CITIES.filter((c) => present.has(cityLabel(c)));
 
-  // City autocomplete (contains match), capped.
-  let cities: string[] = [];
-  const q = citySearch?.trim();
+  // City autocomplete (contains match on "City, ST"), capped.
+  const cities: CityOption[] = [];
+  const q = citySearch ? normalizeCityQuery(citySearch) : "";
   if (q) {
     const cityRes = await pool
       .request()
-      .input("q", sql.NVarChar(200), `%${q}%`)
-      .query<{ city: string }>(
-        `SELECT DISTINCT TOP 20 city
+      .input("q", sql.NVarChar(200), containsPattern(q))
+      .query<{ city: string; state: string }>(
+        `SELECT DISTINCT TOP 20 city, state
            FROM ${JOBS_TABLE}
           WHERE ${IT_ONLY}
-            AND city IS NOT NULL AND LTRIM(RTRIM(city)) <> '' AND city LIKE @q
-          ORDER BY city`,
+            AND city  IS NOT NULL AND LTRIM(RTRIM(city))  <> ''
+            AND state IS NOT NULL AND LTRIM(RTRIM(state)) <> ''
+            AND CONCAT(city, ', ', state) LIKE @q ESCAPE '\\'
+          ORDER BY city, state`,
       );
-    cities = cityRes.recordset.map((r) => String(r.city));
+    const seen = new Set<string>();
+    for (const r of cityRes.recordset) {
+      const o = { city: String(r.city).trim(), state: String(r.state).trim() };
+      const label = cityLabel(o);
+      if (seen.has(label)) continue;
+      seen.add(label);
+      cities.push(o);
+    }
   }
 
   return { commonCities, cities, jobTypes };

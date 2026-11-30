@@ -1,7 +1,7 @@
 /**
  * GET /api/jobs/filter-options — options for the swipe filter panel.
  * Query params: citySearch (optional)
- * Returns: { ok: true, commonCities: string[], cities: string[], jobTypes: string[] }
+ * Returns: { ok: true, commonCities: {city,state}[], cities: {city,state}[], jobTypes: string[] }
  *
  * Read-only + parameterized. `cities` is populated only when `citySearch` is
  * given (autocomplete); otherwise the client shows `commonCities`.
