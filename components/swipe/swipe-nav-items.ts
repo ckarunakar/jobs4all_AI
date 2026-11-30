@@ -1,6 +1,7 @@
 import {
   GalleryHorizontalEnd,
   LayoutDashboard,
+  LogIn,
   Settings,
   SquareKanban,
   UserRound,
@@ -13,10 +14,18 @@ export interface SwipeNavItem {
   icon: LucideIcon;
 }
 
+const SWIPE_ITEM: SwipeNavItem = { label: "Swipe", href: "/swipe", icon: GalleryHorizontalEnd };
+
 export const SWIPE_NAV_ITEMS: SwipeNavItem[] = [
-  { label: "Swipe", href: "/swipe", icon: GalleryHorizontalEnd },
+  SWIPE_ITEM,
   { label: "Dashboard", href: "/dashboard", icon: LayoutDashboard },
   { label: "Applications", href: "/applications", icon: SquareKanban },
   { label: "Profile", href: "/profile", icon: UserRound },
   { label: "Settings", href: "/settings", icon: Settings },
+];
+
+/** Guests only get the swipe deck and a way to log in; the other tabs need an account. */
+export const GUEST_NAV_ITEMS: SwipeNavItem[] = [
+  SWIPE_ITEM,
+  { label: "Log in", href: "/login", icon: LogIn },
 ];
