@@ -4,12 +4,13 @@
  * Filters control for the swipe page: a header button (with an active-count
  * badge) that opens a slide-out panel. Filtering is server-side — Apply calls
  * loadFilteredJobs() which fetches only matching jobs from /api/jobs. The city
- * field is a validated autocomplete (options from /api/jobs/filter-options), so
- * typos can't become dead filters.
+ * field is a validated autocomplete (options from /api/jobs/filter-options) that
+ * picks a city + state pair, so typos can't become dead filters and same-named
+ * cities in other states aren't mixed in.
  */
 
 import { useCallback, useEffect, useState } from "react";
-import { Check, Filter, X } from "lucide-react";
+import { Check, SlidersHorizontal, X } from "lucide-react";
 import { Dialog } from "@/components/ui/dialog";
 import { Button } from "@/components/ui/button";
 import { Select } from "@/components/ui/select";
@@ -20,6 +21,7 @@ import { Checkbox } from "@/components/ui/checkbox";
 import { useToast } from "@/components/ui/toast";
 import { TagInput } from "@/components/profile/TagInput";
 import { useSwipeStore, type JobFilterState } from "@/lib/swipe/swipeStore";
+import { cityLabel, type CityOption } from "@/lib/jobs/cityOption";
 
 const RECENCY_OPTIONS: { value: string; label: string }[] = [
   { value: "", label: "Any time" },
@@ -49,19 +51,19 @@ export function JobFilterButton() {
   const [open, setOpen] = useState(false);
   const [draft, setDraft] = useState<JobFilterState>({});
   const [jobTypes, setJobTypes] = useState<string[]>([]);
-  const [commonCities, setCommonCities] = useState<string[]>([]);
+  const [commonCities, setCommonCities] = useState<CityOption[]>([]);
   const [optionsLoaded, setOptionsLoaded] = useState(false);
 
   // City autocomplete state.
   const [cityInput, setCityInput] = useState("");
-  const [citySuggestions, setCitySuggestions] = useState<string[]>([]);
+  const [citySuggestions, setCitySuggestions] = useState<CityOption[]>([]);
   const [cityMenuOpen, setCityMenuOpen] = useState(false);
   const [cityError, setCityError] = useState<string | null>(null);
 
   const openPanel = useCallback(() => {
     // Seed the draft from the currently-applied filters.
     setDraft(jobFilters);
-    setCityInput(jobFilters.city ?? "");
+    setCityInput(cityLabel(jobFilters));
     setCityError(null);
     setCityMenuOpen(false);
     setOpen(true);
@@ -96,15 +98,15 @@ export function JobFilterButton() {
     return () => clearTimeout(t);
   }, [cityInput, open]);
 
-  const selectCity = (city: string) => {
-    setDraft((d) => ({ ...d, city }));
-    setCityInput(city);
+  const selectCity = (o: CityOption) => {
+    setDraft((d) => ({ ...d, city: o.city, state: o.state }));
+    setCityInput(cityLabel(o));
     setCityMenuOpen(false);
     setCityError(null);
   };
 
   const clearCity = () => {
-    setDraft((d) => ({ ...d, city: undefined }));
+    setDraft((d) => ({ ...d, city: undefined, state: undefined }));
     setCityInput("");
     setCityError(null);
     setCityMenuOpen(false);
@@ -129,7 +131,7 @@ export function JobFilterButton() {
   const applyFilters = async () => {
     const typed = cityInput.trim();
     // City filter requires a selection from the list (blocks typo filters).
-    if (typed && draft.city !== typed) {
+    if (typed && cityLabel(draft) !== typed) {
       setCityError("Select a city from the list.");
       setCityMenuOpen(true);
       return;
@@ -137,6 +139,7 @@ export function JobFilterButton() {
     const next: JobFilterState = {
       ...draft,
       city: typed ? draft.city : undefined,
+      state: typed ? draft.state : undefined,
     };
     setOpen(false);
     const res = await loadFilteredJobs(next);
@@ -171,14 +174,14 @@ export function JobFilterButton() {
         <button
           type="button"
           onClick={openPanel}
-          className="rounded-full border border-primary/40 bg-primary-soft px-2.5 py-1 text-xs font-medium text-accent"
+          className="rounded-full border border-primary/40 bg-primary-soft px-2.5 py-1 text-xs font-medium text-accent focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring focus-visible:ring-offset-2"
         >
           Preferences on
         </button>
       )}
 
-      <Button variant="ghost" size="sm" onClick={openPanel}>
-        <Filter className="size-4" />
+      <Button variant="secondary" size="sm" onClick={openPanel}>
+        <SlidersHorizontal className="size-4" />
         Filters
         {activeFilterCount > 0 && (
           <Badge variant="primary" className="ml-1">
@@ -286,8 +289,12 @@ export function JobFilterButton() {
                   setCityMenuOpen(true);
                   setCityError(null);
                   // Typing away from a selection clears it (must re-select).
-                  if (draft.city && v.trim() !== draft.city) {
-                    setDraft((d) => ({ ...d, city: undefined }));
+                  if (draft.city && v.trim() !== cityLabel(draft)) {
+                    setDraft((d) => ({
+                      ...d,
+                      city: undefined,
+                      state: undefined,
+                    }));
                   }
                 }}
               />
@@ -310,14 +317,14 @@ export function JobFilterButton() {
                   )}
                   {suggestions.map((c) => (
                     <button
-                      key={c}
+                      key={cityLabel(c)}
                       type="button"
                       onMouseDown={(e) => e.preventDefault()}
                       onClick={() => selectCity(c)}
                       className="flex w-full items-center justify-between px-3 py-2 text-left text-sm hover:bg-elevated"
                     >
-                      <span className="truncate">{c}</span>
-                      {draft.city === c && (
+                      <span className="truncate">{cityLabel(c)}</span>
+                      {draft.city === c.city && draft.state === c.state && (
                         <Check className="size-4 shrink-0 text-accent" />
                       )}
                     </button>
@@ -330,7 +337,7 @@ export function JobFilterButton() {
             ) : draft.city ? (
               <p className="text-xs text-muted-foreground">
                 Filtering by{" "}
-                <span className="font-medium text-foreground">{draft.city}</span>
+                <span className="font-medium text-foreground">{cityLabel(draft)}</span>
               </p>
             ) : (
               <p className="text-xs text-muted-foreground">

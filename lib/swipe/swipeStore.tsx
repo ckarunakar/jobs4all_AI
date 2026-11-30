@@ -52,6 +52,7 @@ import {
 export interface JobFilterState {
   jobType?: string;
   city?: string;
+  state?: string;
   skills?: string[];
   postedWithinDays?: 1 | 7 | 30;
   sort?: "default" | "newest";
@@ -77,6 +78,7 @@ function buildJobsUrl(
   p.set("limit", String(limit));
   if (filters.jobType) p.set("jobType", filters.jobType);
   if (filters.city) p.set("city", filters.city);
+  if (filters.state) p.set("state", filters.state);
   for (const s of filters.skills ?? []) p.append("skill", s);
   if (filters.postedWithinDays)
     p.set("postedWithinDays", String(filters.postedWithinDays));

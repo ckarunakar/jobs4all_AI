@@ -2,7 +2,14 @@
 
 import { useEffect, useRef } from "react";
 import Link from "next/link";
-import { Bookmark, Inbox, Loader2, PartyPopper, Sparkles } from "lucide-react";
+import {
+  Bookmark,
+  Inbox,
+  Loader2,
+  LogIn,
+  PartyPopper,
+  Sparkles,
+} from "lucide-react";
 import { SwipeShell } from "@/components/swipe/SwipeShell";
 import { JobFilterButton } from "@/components/swipe/JobFilterButton";
 import { SwipeDeck, type SwipeDeckHandle } from "@/components/swipe/SwipeDeck";
@@ -27,6 +34,7 @@ export default function SwipePage() {
     scoring,
     filtering,
     activeFilterCount,
+    clearJobFilters,
     isLoggedIn,
     decide,
     scoreNextJobs,
@@ -101,7 +109,7 @@ export default function SwipePage() {
           </div>
           <div className="mt-2 h-1.5 overflow-hidden rounded-full bg-elevated">
             <div
-              className="h-full rounded-full bg-primary transition-all"
+              className="h-full rounded-full bg-brand transition-all"
               style={{ width: `${total ? (reviewed / total) * 100 : 0}%` }}
             />
           </div>
@@ -140,7 +148,7 @@ export default function SwipePage() {
 
         {/* Jobs feed failed to load. */}
         {error && (
-          <div className="mb-4 shrink-0 rounded-lg border-2 border-[var(--caution)]/40 bg-[var(--caution)]/10 px-4 py-2.5 text-xs text-[var(--caution)]">
+          <div className="mb-4 shrink-0 rounded-lg border border-[var(--caution)]/40 bg-[var(--caution)]/10 px-4 py-2.5 text-xs text-caution-text">
             Couldn&apos;t load jobs ({error}). Try again in a moment.
           </div>
         )}
@@ -161,11 +169,18 @@ export default function SwipePage() {
                     <Button onClick={() => setUsePreferenceFilters(false)}>
                       Show all jobs
                     </Button>
-                    <Link href="/profile">
-                      <Button variant="secondary" className="w-full">
-                        Edit preferences
+                    {activeFilterCount > 0 && (
+                      <Button variant="secondary" onClick={clearJobFilters}>
+                        Clear filters
                       </Button>
-                    </Link>
+                    )}
+                    {isLoggedIn && (
+                      <Link href="/profile">
+                        <Button variant="secondary" className="w-full">
+                          Edit preferences
+                        </Button>
+                      </Link>
+                    )}
                   </div>
                 }
               />
@@ -182,6 +197,11 @@ export default function SwipePage() {
                     ? "Try clearing filters or check back later for new jobs."
                     : "Check back later for new jobs."
                 }
+                action={
+                  activeFilterCount > 0 ? (
+                    <Button onClick={clearJobFilters}>Clear filters</Button>
+                  ) : undefined
+                }
               />
             )}
           </div>
@@ -193,6 +213,9 @@ export default function SwipePage() {
               skipped={metrics.skipped}
               saved={metrics.saved}
               recommended={metrics.recommended}
+              isLoggedIn={isLoggedIn}
+              filtersActive={activeFilterCount > 0}
+              onClearFilters={clearJobFilters}
             />
           </div>
         ) : (
@@ -231,12 +254,18 @@ function EmptySummary({
   skipped,
   saved,
   recommended,
+  isLoggedIn,
+  filtersActive,
+  onClearFilters,
 }: {
   reviewed: number;
   interested: number;
   skipped: number;
   saved: number;
   recommended: number;
+  isLoggedIn: boolean;
+  filtersActive: boolean;
+  onClearFilters: () => void;
 }) {
   const stats = [
     { label: "Reviewed", value: reviewed },
@@ -267,17 +296,33 @@ function EmptySummary({
       </div>
 
       <div className="mt-6 flex flex-col gap-2">
-        <Link href="/applications">
-          <Button className="w-full">
-            <Bookmark className="size-4" />
-            Review interested jobs
+        {isLoggedIn ? (
+          <>
+            <Link href="/applications">
+              <Button className="w-full">
+                <Bookmark className="size-4" />
+                Review interested jobs
+              </Button>
+            </Link>
+            <Link href="/dashboard">
+              <Button variant="secondary" className="w-full">
+                View dashboard
+              </Button>
+            </Link>
+          </>
+        ) : (
+          <Link href="/login">
+            <Button className="w-full">
+              <LogIn className="size-4" />
+              Log in
+            </Button>
+          </Link>
+        )}
+        {filtersActive && (
+          <Button variant="secondary" className="w-full" onClick={onClearFilters}>
+            Clear filters
           </Button>
-        </Link>
-        <Link href="/dashboard">
-          <Button variant="secondary" className="w-full">
-            View dashboard
-          </Button>
-        </Link>
+        )}
       </div>
     </Card>
   );
