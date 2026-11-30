@@ -2,18 +2,15 @@
 
 import Link from "next/link";
 import { usePathname } from "next/navigation";
-import { LogIn } from "lucide-react";
-import { SWIPE_NAV_ITEMS, type SwipeNavItem } from "./swipe-nav-items";
+import { GUEST_NAV_ITEMS, SWIPE_NAV_ITEMS } from "./swipe-nav-items";
 import { useSwipeStore } from "@/lib/swipe/swipeStore";
 import { cn } from "@/lib/utils/cn";
-
-const LOGIN_ITEM: SwipeNavItem = { label: "Log in", href: "/login", icon: LogIn };
 
 /** Bottom tab bar — the primary navigation for the mobile-first swipe flow. */
 export function MobileNav() {
   const pathname = usePathname();
   const { isLoggedIn } = useSwipeStore();
-  const items = isLoggedIn ? SWIPE_NAV_ITEMS : [...SWIPE_NAV_ITEMS, LOGIN_ITEM];
+  const items = isLoggedIn ? SWIPE_NAV_ITEMS : GUEST_NAV_ITEMS;
 
   return (
     <nav className="fixed inset-x-0 bottom-0 z-30 border-t border-border bg-card shadow-up">
