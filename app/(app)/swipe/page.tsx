@@ -169,6 +169,11 @@ export default function SwipePage() {
                     <Button onClick={() => setUsePreferenceFilters(false)}>
                       Show all jobs
                     </Button>
+                    {activeFilterCount > 0 && (
+                      <Button variant="secondary" onClick={clearJobFilters}>
+                        Clear filters
+                      </Button>
+                    )}
                     {isLoggedIn && (
                       <Link href="/profile">
                         <Button variant="secondary" className="w-full">
