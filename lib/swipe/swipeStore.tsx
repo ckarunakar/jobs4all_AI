@@ -44,6 +44,8 @@ import {
   decideProfileSync,
   normalizeOwner,
   resolveOwner,
+  SIGN_OUT_SAVE_TIMEOUT_MS,
+  type ProfileSaveJob,
   type ProfileSaver,
 } from "@/lib/profile/profileSync";
 import { hasOwnedProfile, withoutProfile } from "@/lib/profile/browserProfile";
@@ -291,6 +293,13 @@ interface SwipeStore {
     error: string | null;
     stale?: boolean;
   }>;
+  /**
+   * Sign-out: save unsaved profile edits (waits at most
+   * SIGN_OUT_SAVE_TIMEOUT_MS), remove the profile from the browser, then run
+   * `finish`. A second call while one is pending returns the same promise.
+   * Rejects if `finish` rejects.
+   */
+  clearProfileAndSignOut: (finish: () => Promise<unknown>) => Promise<void>;
   /** Clear filters and reload the default feed. */
   clearJobFilters: () => void;
   /** Score the next 10 unscored queue jobs; scored jobs float to the front. */
@@ -412,6 +421,10 @@ export function SwipeStoreProvider({
   // happened after it was queued.
   const versionRef = useRef(0);
   const saverRef = useRef<ProfileSaver | null>(null);
+  // Set while the sign-out action runs; the persist and save effects stand
+  // down so nothing re-creates the removed browser copy.
+  const signingOutRef = useRef(false);
+  const signOutPendingRef = useRef<Promise<void> | null>(null);
   // The account this page's sync confirmed the browser copy belongs to (null
   // = not confirmed: before the decision, or after a failed GET unless the
   // copy was already this account's). Only confirmed edits are saved;
@@ -681,6 +694,8 @@ export function SwipeStoreProvider({
   /* eslint-enable react-hooks/set-state-in-effect */
 
   useEffect(() => {
+    // Signing out: the browser copy has been removed; nothing is written back.
+    if (signingOutRef.current) return;
     // Signed in, the blob is written as soon as this account's sync decision
     // is applied, not after the (slow) first job fetch: saves no longer wait
     // for it, so a stale stored owner/dirty would otherwise survive a
@@ -769,11 +784,12 @@ export function SwipeStoreProvider({
   // confirmed that ownership: edits to a copy the server never confirmed (e.g.
   // a claimed copy after a failed GET) must not overwrite the server profile.
   // Unconfirmed edits never set dirty either; the check keeps the rule here.
-  useEffect(() => {
-    if (!profileDirty || !sessionEmail || !accountKey) return;
-    if (syncedFor !== accountKey || profileOwner !== accountKey) return;
-    if (confirmedForRef.current !== accountKey) return;
-    saverRef.current?.schedule({
+  // The save for the current edits, or null when nothing should be saved.
+  const buildSaveJob = useCallback((): ProfileSaveJob | null => {
+    if (!profileDirty || !sessionEmail || !accountKey) return null;
+    if (syncedFor !== accountKey || profileOwner !== accountKey) return null;
+    if (confirmedForRef.current !== accountKey) return null;
+    return {
       account: accountKey,
       version: versionRef.current,
       body: {
@@ -781,7 +797,7 @@ export function SwipeStoreProvider({
         prefFilters: usePreferenceFilters,
         expectedEmail: sessionEmail,
       },
-    });
+    };
   }, [
     profile,
     usePreferenceFilters,
@@ -791,6 +807,12 @@ export function SwipeStoreProvider({
     accountKey,
     sessionEmail,
   ]);
+
+  useEffect(() => {
+    if (signingOutRef.current) return;
+    const job = buildSaveJob();
+    if (job) saverRef.current?.schedule(job);
+  }, [buildSaveJob]);
 
   // Best-effort final save when the tab is hidden or closed.
   useEffect(() => {
@@ -1118,14 +1140,66 @@ export function SwipeStoreProvider({
     [jobFilters, activePrefs, replaceDeck, profile, markProfileEdited, accountKey],
   );
 
+  const clearProfileAndSignOut = useCallback(
+    (finish: () => Promise<unknown>): Promise<void> => {
+      if (signOutPendingRef.current) return signOutPendingRef.current;
+      signingOutRef.current = true;
+      const run = async () => {
+        const saver = saverRef.current;
+        const job = buildSaveJob();
+        if (saver && job) {
+          saver.schedule(job);
+          saver.flush(false);
+          let timer: ReturnType<typeof setTimeout> | undefined;
+          const timeout = new Promise<void>((resolve) => {
+            timer = setTimeout(resolve, SIGN_OUT_SAVE_TIMEOUT_MS);
+          });
+          try {
+            await Promise.race([saver.settled(), timeout]);
+          } finally {
+            clearTimeout(timer);
+          }
+        }
+        saver?.cancel();
+        try {
+          let blob: Record<string, unknown> = {};
+          try {
+            const raw = localStorage.getItem(STORAGE_KEY);
+            if (raw) {
+              const parsed = JSON.parse(raw);
+              if (parsed && typeof parsed === "object") blob = parsed;
+            }
+          } catch {
+            // ignore corrupt state
+          }
+          localStorage.setItem(STORAGE_KEY, JSON.stringify(withoutProfile(blob)));
+        } catch {
+          // storage unavailable — non-fatal
+        }
+        setProfile(DEFAULT_SWIPE_PROFILE);
+        setProfileOwner("");
+        setProfileDirty(false);
+        await finish();
+      };
+      const pending = run().catch((err) => {
+        signingOutRef.current = false;
+        signOutPendingRef.current = null;
+        throw err;
+      });
+      signOutPendingRef.current = pending;
+      return pending;
+    },
+    [buildSaveJob],
+  );
+
   const reset = useCallback(() => {
     if (accountKey !== accountRef.current) return; // stale (see updateProfile)
     setNotesState({});
     if (accountKey) {
       markProfileEdited();
     } else {
-      // A guest reset gives the copy up: no account's unsaved edits survive
-      // in it to be uploaded at that account's next sign-in.
+      // A guest load already removes an account's browser copy, and a guest
+      // Reset stores no profile; only the in-memory profile is cleared here.
       setProfileOwner("");
       setProfileDirty(false);
     }
@@ -1231,6 +1305,7 @@ export function SwipeStoreProvider({
     clearJobFilters,
     scoreNextJobs,
     scoreOneJob,
+    clearProfileAndSignOut,
     reset,
     metrics,
   };

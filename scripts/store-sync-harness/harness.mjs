@@ -1012,6 +1012,90 @@ await scenario("AF", "résumé autofill: filled roles and skills reach the serve
   check("the feed reloads with the new roles", jobFetches().some((c) => c.url.includes("prefRole=Software+Engineer")), jobFetches().map((c) => c.url));
 });
 
+// ---------- sign-out ----------
+const wiped = () => !("profile" in getBlob()) && !("profileOwner" in getBlob()) && !("profileDirty" in getBlob());
+async function signedInA(serverOver) {
+  freshScenario({ cookieEmail: A, profiles: { [A]: filled("Alice") }, ...serverOver });
+  setBlob({ statuses: {}, notes: { j1: "n" }, profile: filled("Alice", { email: A }), prefFilters: true, profileOwner: A, profileDirty: false });
+  store.set(`itjobcafe.swipe.imported.${A}`, "1"); // already imported, so the stored notes stay
+  mount({ sessionEmail: A, isLoggedIn: true });
+  check("hydrates", await waitFor(() => api?.hydrated));
+}
+
+await scenario("W1", "unsaved edit: one final PUT, wipe, finish; signing back in restores it", async () => {
+  await signedInA();
+  let finishedAt = null;
+  api.updateProfile({ school: "MIT" });
+  await sleep(20); // let the edit render, as a click after typing would
+  await api.clearProfileAndSignOut(async () => { finishedAt = now(); });
+  check("one PUT carrying the edit", puts().length === 1 && puts()[0].body.profile.school === "MIT", puts());
+  check("server has the edit", server.profiles[A]?.school === "MIT", server.profiles[A]);
+  check("finish ran", finishedAt !== null);
+  check("the profile is removed from the browser", wiped(), getBlob());
+  check("swipe history and the switch are kept", getBlob().notes?.j1 === "n" && getBlob().prefFilters === true, getBlob());
+  await sleep(20);
+  check("the in-memory profile is blank", api.profile.fullName === "", api.profile.fullName);
+  await sleep(1500);
+  check("still wiped, still one PUT", wiped() && puts().length === 1, { blob: getBlob(), puts: puts().length });
+  unmount();
+  calls = [];
+  mount({ sessionEmail: A, isLoggedIn: true });
+  await waitFor(() => api?.hydrated);
+  await sleep(1300);
+  check("signing back in restores the edit, no PUTs", api.profile.school === "MIT" && puts().length === 0, { school: api.profile.school, puts: puts().length });
+});
+
+await scenario("W2", "server unreachable: waits about 3 s, then wipes and finishes", async () => {
+  await signedInA();
+  server.putDelay = 10000;
+  let finishedAt = null;
+  api.updateProfile({ school: "MIT" });
+  await sleep(20);
+  const t0 = now();
+  await api.clearProfileAndSignOut(async () => { finishedAt = now(); });
+  note(`waited ${finishedAt - t0} ms`);
+  check("finish ran after 2.5-4.5 s", finishedAt !== null && finishedAt - t0 >= 2500 && finishedAt - t0 <= 4500, finishedAt - t0);
+  check("the profile is removed from the browser", wiped(), getBlob());
+});
+
+await scenario("W3", "nothing unsaved: no PUT, finishes at once", async () => {
+  await signedInA();
+  let finishedAt = null;
+  const t0 = now();
+  await api.clearProfileAndSignOut(async () => { finishedAt = now(); });
+  check("no PUTs", puts().length === 0, puts());
+  check("finished at once", finishedAt !== null && finishedAt - t0 < 200, finishedAt - t0);
+  check("the profile is removed from the browser", wiped(), getBlob());
+});
+
+await scenario("W4", "after a failed GET: no PUT, wipe, finish at once", async () => {
+  freshScenario({ cookieEmail: A, profiles: { [A]: filled("Server Alice") }, getMode: "500" });
+  mount({ sessionEmail: A, isLoggedIn: true });
+  check("hydrates", await waitFor(() => api?.hydrated));
+  let finishedAt = null;
+  api.updateProfile({ fullName: "Partial" });
+  await sleep(20);
+  const t0 = now();
+  await api.clearProfileAndSignOut(async () => { finishedAt = now(); });
+  check("no PUTs", puts().length === 0, puts());
+  check("finished at once", finishedAt !== null && finishedAt - t0 < 200, finishedAt - t0);
+  check("the profile is removed from the browser", wiped(), getBlob());
+  check("the server profile is untouched", server.profiles[A]?.fullName === "Server Alice", server.profiles[A]);
+});
+
+await scenario("W5", "double click: finish runs once", async () => {
+  await signedInA();
+  server.putDelay = 500;
+  api.updateProfile({ school: "MIT" });
+  await sleep(20);
+  let n = 0;
+  const fin = async () => { n++; };
+  await Promise.all([api.clearProfileAndSignOut(fin), api.clearProfileAndSignOut(fin)]);
+  check("finish ran once", n === 1, n);
+  check("one PUT", puts().length === 1, puts().length);
+});
+
+
 unmount();
 const failed = results.filter((r) => !r.ok);
 console.log(`\n${results.length - failed.length}/${results.length} checks passed`);

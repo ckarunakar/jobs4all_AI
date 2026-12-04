@@ -165,7 +165,7 @@ The server decides the account from whatever cookie is current, so this is what 
   1. **Existing user:** with a filled profile saved in the browser before the update, sign in and confirm the profile is unchanged and now stored on the server.
   2. **A second browser** signed in to the same account shows the same profile.
   3. **An edit in browser B** appears in browser A after a reload.
-  4. **Shared computer:** user A signs out, user B signs in on the same browser. B does not get A's profile, and A's server profile is untouched. Repeat with the server unreachable during B's sign-in: B starts blank.
-  5. **A guest** sees no change.
+  4. **Shared computer:** user A signs out, user B signs in on the same browser. B does not get A's profile, and A's server profile is untouched. Repeat with the server unreachable during B's sign-in: B starts blank. After A signs out, the browser holds no profile, and the guest view is blank.
+  5. **A guest** starts with a blank profile, and nothing is saved.
   6. **A failed save** (stop the server mid-edit), then reload once it's back: the edit is kept.
 - `npx tsc --noEmit`, `npm run lint` and `npm run build` are clean.

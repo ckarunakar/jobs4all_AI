@@ -63,11 +63,7 @@ deploy time (renames in place, no data loss). The scraper-owned
 
 ## Known limitations
 
-- **Guest profiles stay in the browser.** Guests' profiles (name, links,
-  school, preferences) live in `localStorage` only. Signed-in users' profiles
-  sync through `user_profiles`, and job statuses and notes persist server-side
-  for logged-in users (`user_job_seen`) and follow you across devices; a
-  one-time import preserves any pre-login localStorage state.
+- **Profiles need an account.** Guests can swipe, and their swipe history stays in the browser, but a profile is kept only for signed-in users (in `user_profiles`, with a browser copy that signing out removes).
 - The AI score cache also has a local file layer (`data/job-scores.json`,
   gitignored) used by the scoring engine's file-cache seam; the real flow
   caches in the DB.

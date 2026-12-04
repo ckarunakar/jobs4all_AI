@@ -88,8 +88,9 @@ export function PrivacyPolicy() {
       </ul>
       <p className={LEGAL_P}>
         <strong>Your profile is stored with your account,</strong> so it is the
-        same on the website and in the app. Your browser or the app also keeps a
-        copy on your device. It is sent to the AI provider only when you ask for
+        same on the website and in the app. While you&apos;re signed in, your
+        browser or the app also keeps a copy on your device, and signing out of
+        the website removes the browser&apos;s copy. It is sent to the AI provider only when you ask for
         a job to be scored, and is used only to produce that score.
       </p>
 
