@@ -2,7 +2,8 @@
 
 /**
  * Swipe store — client-side state for the swipe app. Persists job statuses,
- * notes, and the profile to localStorage.
+ * notes, and the profile to localStorage. A signed-in user's profile is also
+ * kept in sync with their account (/api/profile; see lib/profile/profileSync).
  *
  * TODO(backend): swap localStorage for API calls; keep this action surface.
  */
@@ -12,6 +13,7 @@ import {
   useCallback,
   useContext,
   useEffect,
+  useLayoutEffect,
   useMemo,
   useRef,
   useState,
@@ -34,6 +36,17 @@ import {
   prefFilterSummaryText,
   type PrefFilterParams,
 } from "@/lib/swipe/prefFilters";
+import {
+  createProfileSaver,
+  decideProfileSync,
+  normalizeOwner,
+  resolveOwner,
+  type ProfileSaver,
+} from "@/lib/profile/profileSync";
+import {
+  fetchServerProfile,
+  sendServerProfile,
+} from "@/lib/profile/profileApi";
 
 /** Active job filters — drive the SQL WHERE clauses via /api/jobs (server-side). */
 export interface JobFilterState {
@@ -193,6 +206,29 @@ interface Persisted {
   notes: Record<string, string>;
   profile: ResumeProfile;
   prefFilters?: boolean;
+  /** Normalized email of the account this copy belongs to: set by sync, or
+   *  claimed by a signed-in edit when sync could not confirm ownership (a
+   *  failed GET unless the copy was already this account's). "" = guest-era,
+   *  nobody's yet; also a blank placeholder shown after a failed GET, until
+   *  an edit claims it or a successful sync decides. Absent in older data
+   *  (then read from `profile.email`). Another account's copy is never shown
+   *  to or uploaded by the signed-in account. */
+  profileOwner?: string;
+  /** True while the copy has signed-in edits the server hasn't confirmed.
+   *  Only edits to a copy this page's sync confirmed set it, so a claimed
+   *  copy is never dirty and the page that claimed it never uploads it; the
+   *  owner's next sync decides (the server copy if there is one, else the
+   *  claimed edits are uploaded). */
+  profileDirty?: boolean;
+}
+
+/** `p` with the signed-in email stamped on (unchanged for guests): the
+ *  account's email is authoritative for resume uploads and scoring. */
+function withSessionEmail(
+  p: ResumeProfile,
+  sessionEmail: string | undefined,
+): ResumeProfile {
+  return sessionEmail ? { ...p, email: sessionEmail } : p;
 }
 
 export interface ScoreNextJobsResult {
@@ -338,6 +374,62 @@ export function SwipeStoreProvider({
   // Preference-baseline toggle — default ON; absent in storage means true.
   const [usePreferenceFilters, setUsePreferenceFiltersState] = useState(true);
 
+  // Server-side profile sync. `accountKey` is "" for guests (no sync at all).
+  const accountKey =
+    isLoggedIn && sessionEmail ? normalizeOwner(sessionEmail) : "";
+  // Who the browser copy belongs to, and whether it has unconfirmed edits.
+  const [profileOwner, setProfileOwner] = useState("");
+  const [profileDirty, setProfileDirty] = useState(false);
+  // The account whose sync decision has been applied (null = pending). Until
+  // it equals accountKey, the shown profile may be a placeholder the server
+  // copy is about to replace, so nothing is saved or written to storage.
+  const [syncedFor, setSyncedFor] = useState<string | null>(null);
+  // On an in-place account change the first render with the new props would
+  // still show the previous account's in-memory profile (effects haven't run
+  // yet). Swap it for a blank one during render, before anything commits.
+  const [renderedAccount, setRenderedAccount] = useState(accountKey);
+  if (renderedAccount !== accountKey) {
+    setRenderedAccount(accountKey);
+    if (accountKey && profileOwner !== "" && profileOwner !== accountKey) {
+      setProfile(withSessionEmail(DEFAULT_SWIPE_PROFILE, sessionEmail));
+    }
+  }
+  // The live account. Set in a layout effect so it changes with the commit,
+  // before any async callback (a late save response, a resume upload's
+  // updateProfile) can run against the new account.
+  const accountRef = useRef("");
+  useLayoutEffect(() => {
+    accountRef.current = accountKey;
+  }, [accountKey]);
+  // Bumped on every signed-in edit; a save only clears dirty if no edit
+  // happened after it was queued.
+  const versionRef = useRef(0);
+  const saverRef = useRef<ProfileSaver | null>(null);
+  // The account this page's sync confirmed the browser copy belongs to (null
+  // = not confirmed: before the decision, or after a failed GET unless the
+  // copy was already this account's). Only confirmed edits are saved;
+  // unconfirmed ones just claim the copy. In memory only, reset on every
+  // hydration run.
+  const confirmedForRef = useRef<string | null>(null);
+
+  // One saver per account. Cancelling on change drops the old account's
+  // queued save, and the saver ignores its late responses (account check).
+  useEffect(() => {
+    if (!accountKey) return;
+    const saver = createProfileSaver({
+      send: sendServerProfile,
+      currentAccount: () => accountRef.current,
+      onSaved: (job) => {
+        if (job.version === versionRef.current) setProfileDirty(false);
+      },
+    });
+    saverRef.current = saver;
+    return () => {
+      saver.cancel();
+      if (saverRef.current === saver) saverRef.current = null;
+    };
+  }, [accountKey]);
+
   /* eslint-disable react-hooks/set-state-in-effect */
   useEffect(() => {
     let cancelled = false;
@@ -347,6 +439,10 @@ export function SwipeStoreProvider({
     let storedNotes: Record<string, string> = {};
     let persistedProfile: Partial<ResumeProfile> | null = null;
     let prefFiltersOn = true;
+    // Owner is read before the session email is stamped onto the profile:
+    // in older data that stored email is the only record of the owner.
+    let storedOwner = "";
+    let storedDirty = false;
     try {
       const raw = localStorage.getItem(STORAGE_KEY);
       if (raw) {
@@ -355,6 +451,8 @@ export function SwipeStoreProvider({
         storedNotes = parsed.notes ?? {};
         if (parsed.profile) persistedProfile = parsed.profile;
         if (parsed.prefFilters === false) prefFiltersOn = false;
+        storedOwner = resolveOwner(parsed.profileOwner, parsed.profile?.email);
+        storedDirty = parsed.profileDirty === true;
       }
     } catch {
       // ignore corrupt state
@@ -362,12 +460,97 @@ export function SwipeStoreProvider({
 
     // Seed the profile; the logged-in email (if any) is authoritative, so the
     // resume upload + scoring always use the account's email, not a typo.
+    const stamp = (p: ResumeProfile): ResumeProfile =>
+      withSessionEmail(p, sessionEmail);
     const base = persistedProfile
       ? { ...DEFAULT_SWIPE_PROFILE, ...persistedProfile }
       : DEFAULT_SWIPE_PROFILE;
-    const seededProfile = sessionEmail ? { ...base, email: sessionEmail } : base;
+    // Signed in, a copy owned by another account is never shown — not even
+    // while the server answer is pending — so it can't be edited into this
+    // account.
+    const showStored =
+      !accountKey || storedOwner === "" || storedOwner === accountKey;
+    const seededProfile = stamp(showStored ? base : DEFAULT_SWIPE_PROFILE);
+    const seededPrefFilters = showStored ? prefFiltersOn : true;
     setProfile(seededProfile);
-    setUsePreferenceFiltersState(prefFiltersOn);
+    setUsePreferenceFiltersState(seededPrefFilters);
+    setProfileOwner(storedOwner);
+    setProfileDirty(storedDirty);
+    setSyncedFor(null);
+    confirmedForRef.current = null;
+    // Edits bump the version: if it moved by the time the decision applies,
+    // the person edited while the GET was pending.
+    const versionAtStart = versionRef.current;
+
+    // Signed in: fetch the server copy and apply the sync decision, made from
+    // the storage snapshot above (not from edits made since). Returns the
+    // profile + switch the first job fetch should use, or null if cancelled.
+    async function syncProfile(): Promise<{
+      profile: ResumeProfile;
+      prefFilters: boolean;
+    } | null> {
+      // An answer for another account (the cookie changed in another tab)
+      // comes back as an error: this tab's own copy, or a blank one.
+      const server = await fetchServerProfile(accountKey);
+      if (cancelled) return null;
+      const decision = decideProfileSync(
+        {
+          profile: persistedProfile ? base : null,
+          owner: storedOwner,
+          dirty: storedDirty,
+        },
+        server,
+        accountKey,
+      );
+      const editedDuringGet = versionRef.current !== versionAtStart;
+      // After a failed GET the copy counts as confirmed only when it was
+      // already this account's. A blank placeholder shown after a failed GET
+      // stays unowned ("") and is claimed by an edit; the next successful
+      // sync decides what happens to it.
+      const confirmed = server.kind !== "error" || storedOwner === accountKey;
+      confirmedForRef.current = confirmed ? accountKey : null;
+      let resolved = { profile: seededProfile, prefFilters: seededPrefFilters };
+      if (decision === "use-server" || decision === "start-blank") {
+        // Replaces what is shown, including edits made during the GET.
+        const next = stamp(
+          decision === "use-server" && server.kind === "found"
+            ? server.profile
+            : DEFAULT_SWIPE_PROFILE,
+        );
+        const prefFilters = server.kind === "error" ? true : server.prefFilters;
+        setProfile(next);
+        setUsePreferenceFiltersState(prefFilters);
+        // A placeholder from a failed GET stays unowned, so a later failed
+        // GET can't treat it as this account's confirmed copy.
+        setProfileOwner(
+          decision === "start-blank" && server.kind === "error"
+            ? ""
+            : accountKey,
+        );
+        setProfileDirty(false);
+        resolved = { profile: next, prefFilters };
+      } else {
+        // The local copy stands; keep any edits made during the GET.
+        setProfile((prev) => stamp(prev));
+        if (decision === "upload-local") {
+          // The save effect uploads it once the gate below opens.
+          versionRef.current += 1;
+          setProfileOwner(accountKey);
+          setProfileDirty(true);
+        } else if (confirmed) {
+          // This account's own copy: edits made during the GET only claimed
+          // it, so mark them now to be saved like any other edit.
+          if (editedDuringGet) setProfileDirty(true);
+        } else {
+          // A copy the server hasn't confirmed (failed GET, not already this
+          // account's): nothing in it may be saved from this page (edits only
+          // claim it for this account).
+          setProfileDirty(false);
+        }
+      }
+      setSyncedFor(accountKey);
+      return resolved;
+    }
 
     // One-time import of localStorage pipeline state into the account.
     // Existing server rows win; the flag is only set on success so a failed
@@ -404,21 +587,16 @@ export function SwipeStoreProvider({
         }
         localStorage.setItem(importKey, "1");
         // Absorb the guest-era payload into this account: clear the stored
-        // statuses/notes (profile + prefFilters toggle untouched) so this
-        // pipeline isn't re-imported by the next account to log in on this
-        // browser.
+        // statuses/notes (every other field — profile, toggle, owner/dirty —
+        // untouched) so this pipeline isn't re-imported by the next account
+        // to log in on this browser.
         try {
           const raw = localStorage.getItem(STORAGE_KEY);
           if (raw) {
             const parsed = JSON.parse(raw) as Persisted;
             localStorage.setItem(
               STORAGE_KEY,
-              JSON.stringify({
-                statuses: {},
-                notes: {},
-                profile: parsed.profile,
-                prefFilters: parsed.prefFilters,
-              }),
+              JSON.stringify({ ...parsed, statuses: {}, notes: {} }),
             );
           }
         } catch {
@@ -435,8 +613,17 @@ export function SwipeStoreProvider({
       // only gated by `filtering` (false pre-hydration) — a filter/toggle
       // applied mid-hydration must win, not be clobbered by this response.
       const reqId = ++filterReqRef.current;
-      const derived = derivePrefFilterParams(seededProfile);
-      const prefs = prefFiltersOn && hasPrefFilters(derived) ? derived : undefined;
+      // Profile sync comes first so the feed's preference filters use the
+      // resolved profile and switch, not the pre-sync placeholder.
+      let resolved = { profile: seededProfile, prefFilters: seededPrefFilters };
+      if (accountKey) {
+        const synced = await syncProfile();
+        if (!synced) return;
+        resolved = synced;
+      }
+      const derived = derivePrefFilterParams(resolved.profile);
+      const prefs =
+        resolved.prefFilters && hasPrefFilters(derived) ? derived : undefined;
       if (isLoggedIn) {
         await maybeImport();
         const [feed, tracked] = await Promise.all([
@@ -475,11 +662,21 @@ export function SwipeStoreProvider({
     return () => {
       cancelled = true;
     };
-  }, [sessionEmail, isLoggedIn, withKnownScores]);
+  }, [sessionEmail, isLoggedIn, accountKey, withKnownScores]);
   /* eslint-enable react-hooks/set-state-in-effect */
 
   useEffect(() => {
-    if (!hydrated) return;
+    // Signed in, the blob is written as soon as this account's sync decision
+    // is applied, not after the (slow) first job fetch: saves no longer wait
+    // for it, so a stale stored owner/dirty would otherwise survive a
+    // confirmed save and be re-uploaded over it next load. This branch only
+    // refreshes the profile fields (stored statuses/notes are kept), so it
+    // needs nothing from hydration. Guests still wait for it, as before.
+    if (!accountKey && !hydrated) return;
+    // Before the decision, nothing is written: the profile shown is a
+    // placeholder, and storing it under the previous owner/dirty flags could
+    // later upload it as that owner's profile.
+    if (accountKey && syncedFor !== accountKey) return;
     try {
       if (isLoggedIn) {
         // Logged in: statuses/notes live server-side, not in localStorage —
@@ -507,6 +704,8 @@ export function SwipeStoreProvider({
             notes: prevNotes,
             profile,
             prefFilters: usePreferenceFilters,
+            profileOwner,
+            profileDirty,
           }),
         );
       } else {
@@ -518,13 +717,82 @@ export function SwipeStoreProvider({
             notes,
             profile,
             prefFilters: usePreferenceFilters,
+            profileOwner,
+            profileDirty,
           }),
         );
       }
     } catch {
       // storage unavailable — non-fatal
     }
-  }, [jobs, notes, profile, hydrated, isLoggedIn, usePreferenceFilters]);
+  }, [
+    jobs,
+    notes,
+    profile,
+    hydrated,
+    isLoggedIn,
+    usePreferenceFilters,
+    profileOwner,
+    profileDirty,
+    accountKey,
+    syncedFor,
+  ]);
+
+  // Save signed-in edits ~1 s after the last change (the saver debounces and
+  // keeps saves in order). Only once this account's sync decision is applied,
+  // only for a copy owned by this account, and only when this page's sync
+  // confirmed that ownership: edits to a copy the server never confirmed (e.g.
+  // a claimed copy after a failed GET) must not overwrite the server profile.
+  // Unconfirmed edits never set dirty either; the check keeps the rule here.
+  useEffect(() => {
+    if (!profileDirty || !sessionEmail || !accountKey) return;
+    if (syncedFor !== accountKey || profileOwner !== accountKey) return;
+    if (confirmedForRef.current !== accountKey) return;
+    saverRef.current?.schedule({
+      account: accountKey,
+      version: versionRef.current,
+      body: {
+        profile,
+        prefFilters: usePreferenceFilters,
+        expectedEmail: sessionEmail,
+      },
+    });
+  }, [
+    profile,
+    usePreferenceFilters,
+    profileDirty,
+    profileOwner,
+    syncedFor,
+    accountKey,
+    sessionEmail,
+  ]);
+
+  // Best-effort final save when the tab is hidden or closed.
+  useEffect(() => {
+    if (!profileDirty || !accountKey) return;
+    const flush = () => saverRef.current?.flush(true);
+    const onVisibility = () => {
+      if (document.visibilityState === "hidden") flush();
+    };
+    document.addEventListener("visibilitychange", onVisibility);
+    window.addEventListener("pagehide", flush);
+    return () => {
+      document.removeEventListener("visibilitychange", onVisibility);
+      window.removeEventListener("pagehide", flush);
+    };
+  }, [profileDirty, accountKey]);
+
+  // A signed-in edit. Once this page's sync confirmed the copy is this
+  // account's, it is marked for saving. Otherwise (any unconfirmed copy:
+  // before the decision, or after a failed GET, including a placeholder shown
+  // after one) it only claims the copy for this account: never shown to or uploaded by another account, and not saved
+  // over a server profile this page hasn't seen. Guest edits mark nothing.
+  const markProfileEdited = useCallback(() => {
+    if (!accountKey) return;
+    versionRef.current += 1;
+    if (confirmedForRef.current === accountKey) setProfileDirty(true);
+    else setProfileOwner(accountKey);
+  }, [accountKey]);
 
   // Sync one job's full state (status + notes + snapshot) for the logged-in
   // user (fire-and-forget; never blocks the swipe). MERGE-on-server means a
@@ -610,9 +878,14 @@ export function SwipeStoreProvider({
   );
 
   const updateProfile = useCallback(
-    (patch: Partial<ResumeProfile>) =>
-      setProfile((prev) => ({ ...prev, ...patch })),
-    [],
+    (patch: Partial<ResumeProfile>) => {
+      // A callback from before an in-place account change (e.g. a resume
+      // upload finishing late) applies nothing to the new account's copy.
+      if (accountKey !== accountRef.current) return;
+      markProfileEdited();
+      setProfile((prev) => ({ ...prev, ...patch }));
+    },
+    [markProfileEdited, accountKey],
   );
 
   const scoreNextJobs = useCallback(async (): Promise<ScoreNextJobsResult> => {
@@ -799,6 +1072,8 @@ export function SwipeStoreProvider({
   // visible to activePrefs yet.
   const setUsePreferenceFilters = useCallback(
     (on: boolean) => {
+      if (accountKey !== accountRef.current) return; // stale (see updateProfile)
+      markProfileEdited();
       setUsePreferenceFiltersState(on);
       // No pref tags on the profile means the refetch would be a guaranteed
       // no-op — skip the (slow) round trip entirely.
@@ -815,11 +1090,20 @@ export function SwipeStoreProvider({
           if (reqId === filterReqRef.current) setFiltering(false);
         });
     },
-    [jobFilters, activePrefs, replaceDeck, profile],
+    [jobFilters, activePrefs, replaceDeck, profile, markProfileEdited, accountKey],
   );
 
   const reset = useCallback(() => {
+    if (accountKey !== accountRef.current) return; // stale (see updateProfile)
     setNotesState({});
+    if (accountKey) {
+      markProfileEdited();
+    } else {
+      // A guest reset gives the copy up: no account's unsaved edits survive
+      // in it to be uploaded at that account's next sign-in.
+      setProfileOwner("");
+      setProfileDirty(false);
+    }
     setProfile(DEFAULT_SWIPE_PROFILE);
     setJobFilters({});
     setFiltering(true);
@@ -857,7 +1141,7 @@ export function SwipeStoreProvider({
           if (reqId === filterReqRef.current) setFiltering(false);
         });
     }
-  }, [isLoggedIn, withKnownScores]);
+  }, [isLoggedIn, withKnownScores, markProfileEdited, accountKey]);
 
   const queue = useMemo(
     () => jobs.filter((j) => j.status === "new"),
