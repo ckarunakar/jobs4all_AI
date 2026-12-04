@@ -425,6 +425,9 @@ export function SwipeStoreProvider({
   // down so nothing re-creates the removed browser copy.
   const signingOutRef = useRef(false);
   const signOutPendingRef = useRef<Promise<void> | null>(null);
+  // Bumped when a sign-out fails so the persist effect runs again and
+  // rewrites the browser copy even if the restored values equal the rendered ones.
+  const [signOutRetry, setSignOutRetry] = useState(0);
   // The account this page's sync confirmed the browser copy belongs to (null
   // = not confirmed: before the decision, or after a failed GET unless the
   // copy was already this account's). Only confirmed edits are saved;
@@ -776,6 +779,7 @@ export function SwipeStoreProvider({
     profileDirty,
     accountKey,
     syncedFor,
+    signOutRetry,
   ]);
 
   // Save signed-in edits ~1 s after the last change (the saver debounces and
@@ -1144,6 +1148,8 @@ export function SwipeStoreProvider({
     (finish: () => Promise<unknown>): Promise<void> => {
       if (signOutPendingRef.current) return signOutPendingRef.current;
       signingOutRef.current = true;
+      // Kept so a failed sign-out can put the page back as it was.
+      const kept = { profile, profileOwner, profileDirty };
       const run = async () => {
         const saver = saverRef.current;
         const job = buildSaveJob();
@@ -1184,12 +1190,16 @@ export function SwipeStoreProvider({
       const pending = run().catch((err) => {
         signingOutRef.current = false;
         signOutPendingRef.current = null;
+        setProfile(kept.profile);
+        setProfileOwner(kept.profileOwner);
+        setProfileDirty(kept.profileDirty);
+        setSignOutRetry((n) => n + 1);
         throw err;
       });
       signOutPendingRef.current = pending;
       return pending;
     },
-    [buildSaveJob],
+    [buildSaveJob, profile, profileOwner, profileDirty],
   );
 
   const reset = useCallback(() => {

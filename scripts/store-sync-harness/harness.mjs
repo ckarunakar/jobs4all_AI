@@ -1096,6 +1096,28 @@ await scenario("W5", "double click: finish runs once", async () => {
 });
 
 
+await scenario("W6", "finish rejects: profile restored; retry runs finish again", async () => {
+  await signedInA();
+  api.updateProfile({ school: "MIT" });
+  await sleep(20);
+  let n = 0;
+  let rejected = false;
+  try {
+    await api.clearProfileAndSignOut(async () => { n++; throw new Error("network"); });
+  } catch {
+    rejected = true;
+  }
+  await sleep(1500);
+  check("it rejected", rejected);
+  check("finish ran once", n === 1, n);
+  check("the edit is still shown", api.profile.school === "MIT", api.profile.school);
+  check("the browser copy is rewritten as this account's", getBlob().profileOwner === A && getBlob().profile?.school === "MIT", getBlob());
+  check("the edit reached the server", server.profiles[A]?.school === "MIT", server.profiles[A]);
+  await api.clearProfileAndSignOut(async () => { n++; });
+  check("a retry runs finish again", n === 2, n);
+  check("the profile is removed from the browser", wiped(), getBlob());
+});
+
 unmount();
 const failed = results.filter((r) => !r.ok);
 console.log(`\n${results.length - failed.length}/${results.length} checks passed`);
