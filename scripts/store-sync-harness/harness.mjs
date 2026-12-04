@@ -349,7 +349,7 @@ await scenario("5b", "S5 as an in-page change (guest → A while hydrated is alr
   setBlob({ statuses: {}, notes: {}, profile: filled("Olivia", { email: "other@example.com" }), prefFilters: false, profileOwner: "other@example.com", profileDirty: true });
   mount({ isLoggedIn: false });
   await waitFor(() => api?.hydrated);
-  check("guest sees the previous browser copy (today's behavior)", api.profile.fullName === "Olivia");
+  check("guest sees a blank profile; the other account's copy is removed", api.profile.fullName === "" && !("profile" in getBlob()) && !("profileOwner" in getBlob()), getBlob());
   const writesBefore = writes.length;
   renders = [];
   server.cookieEmail = A;
@@ -458,7 +458,7 @@ await scenario("7b", "A → B in-page where B's server has none and the blob is 
   check("server B still none", server.profiles[B] === undefined);
 });
 
-await scenario(8, "guest: no GET/PUT; owner/dirty carried through untouched", async () => {
+await scenario(8, "guest: no GET/PUT; an account's copy is removed, a legacy copy is kept, no profile is stored", async () => {
   freshScenario({ cookieEmail: "" });
   setBlob({ statuses: { j1: "saved" }, notes: {}, profile: filled("Alice", { email: A }), prefFilters: true, profileOwner: A, profileDirty: true });
   mount({ isLoggedIn: false });
@@ -472,14 +472,14 @@ await scenario(8, "guest: no GET/PUT; owner/dirty carried through untouched", as
   await sleep(50);
   check("no /api/profile calls", profileCalls().length === 0, profileCalls());
   const blob = getBlob();
-  check("owner/dirty carried", blob.profileOwner === A && blob.profileDirty === true, blob);
-  check("guest edits still stored locally", blob.prefFilters === false && blob.profile.phone === "555");
+  check("the owned copy is removed and nothing replaces it", !("profile" in blob) && !("profileOwner" in blob) && !("profileDirty" in blob), blob);
+  check("the switch is still stored", blob.prefFilters === false, blob);
   freshScenario({ cookieEmail: "" });
   setBlob({ statuses: {}, notes: {}, profile: filled("Alice", { email: A }), prefFilters: true });
   mount({ isLoggedIn: false });
   await waitFor(() => api?.hydrated);
   await sleep(50);
-  note(`legacy guest blob after a guest visit: profileOwner=${JSON.stringify(getBlob().profileOwner)} profileDirty=${JSON.stringify(getBlob().profileDirty)}`);
+  check("legacy copy: guest sees blank, copy kept with no owner field", api.profile.fullName === "" && getBlob().profile?.fullName === "Alice" && !("profileOwner" in getBlob()), getBlob());
   check("legacy guest: no /api/profile calls", profileCalls().length === 0);
 });
 
@@ -573,11 +573,12 @@ await scenario("R5", "maybeImport's blob rewrite keeps profileOwner/profileDirty
   check("rewrite cleared statuses/notes but kept owner/dirty/toggle", importWrite && importWrite.v.profileOwner === A && importWrite.v.profileDirty === true && importWrite.v.prefFilters === false && Object.keys(importWrite.v.notes).length === 0, importWrite);
 });
 
-await scenario(11, "in-place guest → A with a guest-era copy: no blank flash, copied up once", async () => {
+await scenario(11, "in-place guest → A with a guest-era copy: hidden from the guest, then shown and copied up once", async () => {
   freshScenario({ cookieEmail: "" });
   setBlob({ statuses: {}, notes: {}, profile: filled("Gina", { email: "" }), prefFilters: true, profileOwner: "", profileDirty: false });
   mount({ isLoggedIn: false });
   await waitFor(() => api?.hydrated);
+  check("guest sees blank; the unclaimed copy is kept", api.profile.fullName === "" && getBlob().profile?.fullName === "Gina", getBlob());
   renders = [];
   server.cookieEmail = A;
   server.getDelay = 200;
@@ -585,7 +586,7 @@ await scenario(11, "in-place guest → A with a guest-era copy: no blank flash, 
   await sleep(1600);
   const asA = renders.filter((r) => r.as === A);
   note(`renders as A: ${names(asA)}`);
-  check("guest-era copy shown throughout (never blanked)", asA.length > 0 && asA.every((r) => r.fullName === "Gina"), names(asA));
+  const i = asA.findIndex((r) => r.fullName === "Gina"); check("as A, Gina appears and stays", i >= 0 && asA.slice(i).every((r) => r.fullName === "Gina"), names(asA));
   check("uploaded once to A", puts().length === 1 && server.profiles[A]?.fullName === "Gina", puts());
   check("blob: owner A, clean", getBlob().profileOwner === A && getBlob().profileDirty === false, getBlob());
 });
@@ -616,14 +617,14 @@ await scenario(12, "R7/R10: fresh browser, GET fails, user edits → no PUT; nex
   check("blob: owner A, clean", getBlob().profileOwner === A && getBlob().profileDirty === false, getBlob());
 });
 
-await scenario(13, "R8: A's dirty edit in the blob, guest presses Reset, A signs in → use-server, no blank upload", async () => {
+await scenario(13, "R8: A's dirty copy in the blob, a guest loads and presses Reset, A signs in → use-server, no blank upload", async () => {
   freshScenario({ cookieEmail: "", profiles: { [A]: filled("Alice") } });
   setBlob({ statuses: {}, notes: {}, profile: filled("Alice unsaved", { email: A }), prefFilters: true, profileOwner: A, profileDirty: true });
   mount({ isLoggedIn: false });
   await waitFor(() => api?.hydrated);
   api.reset();
   await sleep(100);
-  check("guest reset released the copy", getBlob().profileOwner === "" && getBlob().profileDirty === false && getBlob().profile.fullName === "", getBlob());
+  check("guest load removed A's copy and Reset stores no profile", !("profile" in getBlob()) && !("profileOwner" in getBlob()), getBlob());
   check("guest: no /api/profile calls", profileCalls().length === 0);
   unmount();
   calls = [];

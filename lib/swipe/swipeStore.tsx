@@ -4,6 +4,9 @@
  * Swipe store — client-side state for the swipe app. Persists job statuses,
  * notes, and the profile to localStorage. A signed-in user's profile is also
  * kept in sync with their account (/api/profile; see lib/profile/profileSync).
+ * Guests never see or store a profile: a guest load starts from a blank one,
+ * removes a copy that belongs to an account, and leaves an unclaimed copy as
+ * it is for the first account to sign in.
  *
  * TODO(backend): swap localStorage for API calls; keep this action surface.
  */
@@ -43,6 +46,7 @@ import {
   resolveOwner,
   type ProfileSaver,
 } from "@/lib/profile/profileSync";
+import { hasOwnedProfile, withoutProfile } from "@/lib/profile/browserProfile";
 import {
   fetchServerProfile,
   sendServerProfile,
@@ -201,10 +205,13 @@ export function importFlagKey(email: string): string {
   return `itjobcafe.swipe.imported.${email}`;
 }
 
+/** What is stored under STORAGE_KEY. Guests store only statuses, notes and
+ *  the preference switch; the profile fields below are written for signed-in
+ *  accounts, or are an unclaimed copy a guest leaves untouched. */
 interface Persisted {
   statuses: Record<string, SwipeJobStatus>;
   notes: Record<string, string>;
-  profile: ResumeProfile;
+  profile?: ResumeProfile;
   prefFilters?: boolean;
   /** Normalized email of the account this copy belongs to: set by sync, or
    *  claimed by a signed-in edit when sync could not confirm ownership (a
@@ -449,10 +456,18 @@ export function SwipeStoreProvider({
         const parsed = JSON.parse(raw) as Persisted;
         statuses = parsed.statuses ?? {};
         storedNotes = parsed.notes ?? {};
-        if (parsed.profile) persistedProfile = parsed.profile;
+        if (accountKey) {
+          if (parsed.profile) persistedProfile = parsed.profile;
+          storedOwner = resolveOwner(parsed.profileOwner, parsed.profile?.email);
+          storedDirty = parsed.profileDirty === true;
+        } else if (hasOwnedProfile(parsed)) {
+          // A guest load removes an account's copy from this browser.
+          localStorage.setItem(
+            STORAGE_KEY,
+            JSON.stringify(withoutProfile(parsed as unknown as Record<string, unknown>)),
+          );
+        }
         if (parsed.prefFilters === false) prefFiltersOn = false;
-        storedOwner = resolveOwner(parsed.profileOwner, parsed.profile?.email);
-        storedDirty = parsed.profileDirty === true;
       }
     } catch {
       // ignore corrupt state
@@ -709,16 +724,26 @@ export function SwipeStoreProvider({
           }),
         );
       } else {
+        // Guest: statuses, notes and the switch only. Any profile already in
+        // the stored blob (an unclaimed copy) is left exactly as it was.
         const statuses = Object.fromEntries(jobs.map((j) => [j.id, j.status]));
+        let previousBlob: Record<string, unknown> = {};
+        try {
+          const raw = localStorage.getItem(STORAGE_KEY);
+          if (raw) {
+            const parsed = JSON.parse(raw);
+            if (parsed && typeof parsed === "object") previousBlob = parsed;
+          }
+        } catch {
+          // ignore corrupt state
+        }
         localStorage.setItem(
           STORAGE_KEY,
           JSON.stringify({
+            ...previousBlob,
             statuses,
             notes,
-            profile,
             prefFilters: usePreferenceFilters,
-            profileOwner,
-            profileDirty,
           }),
         );
       }
