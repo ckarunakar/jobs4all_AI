@@ -275,3 +275,76 @@ test("cancel drops a waiting edit", async () => {
   await settle();
   assert.equal(h.sends.length, 0);
 });
+
+test("settled resolves at once when the saver is idle", async () => {
+  const h = harness();
+  let done = false;
+  void h.saver.settled().then(() => { done = true; });
+  await settle();
+  assert.equal(done, true);
+});
+
+test("settled waits for a scheduled edit to be sent and confirmed", async () => {
+  const h = harness();
+  h.saver.schedule(job(1));
+  let done = false;
+  void h.saver.settled().then(() => { done = true; });
+  mock.timers.tick(999);
+  await settle();
+  assert.equal(done, false);
+  mock.timers.tick(1);
+  await settle();
+  await settle();
+  assert.equal(done, true);
+  assert.deepEqual(h.sends, [["v1", false]]);
+});
+
+test("settled waits for the in-flight save", async () => {
+  const d = deferred();
+  const h = harness({ send: () => d.promise });
+  h.saver.schedule(job(1));
+  h.saver.flush(false);
+  let done = false;
+  void h.saver.settled().then(() => { done = true; });
+  await settle();
+  assert.equal(done, false);
+  d.resolve(true);
+  await settle();
+  await settle();
+  assert.equal(done, true);
+});
+
+test("settled waits for an overlapped flush and its re-send", async () => {
+  const ds = [deferred(), deferred(), deferred()];
+  let n = 0;
+  const h = harness({ send: () => ds[n++].promise });
+  h.saver.schedule(job(1));
+  h.saver.flush(false);
+  h.saver.schedule(job(2));
+  h.saver.flush(false);
+  let done = false;
+  void h.saver.settled().then(() => { done = true; });
+  ds[0].resolve(true);
+  await settle();
+  assert.equal(done, false);
+  ds[1].resolve(true);
+  await settle();
+  assert.equal(done, false);
+  assert.equal(h.sends.length, 3); // the re-send of v2 is out
+  ds[2].resolve(true);
+  await settle();
+  await settle();
+  assert.equal(done, true);
+  assert.deepEqual(h.sends, [["v1", false], ["v2", false], ["v2", false]]);
+});
+
+test("settled resolves when cancel drops a waiting edit", async () => {
+  const h = harness();
+  h.saver.schedule(job(1));
+  let done = false;
+  void h.saver.settled().then(() => { done = true; });
+  h.saver.cancel();
+  await settle();
+  assert.equal(done, true);
+  assert.deepEqual(h.sends, []);
+});

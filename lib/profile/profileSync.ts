@@ -6,6 +6,8 @@
 import type { ResumeProfile } from "@/lib/careerOps/types";
 
 export const PROFILE_SAVE_DELAY_MS = 1000;
+/** How long sign-out waits for a pending save to finish before moving on. */
+export const SIGN_OUT_SAVE_TIMEOUT_MS = 3000;
 
 export function normalizeOwner(email: string): string {
   return email.trim().toLowerCase();
@@ -89,6 +91,8 @@ export interface ProfileSaver {
   schedule(job: ProfileSaveJob): void;
   flush(keepalive: boolean): void;
   cancel(): void;
+  /** Resolves once nothing is waiting and nothing is in flight; at once if already idle. */
+  settled(): Promise<void>;
 }
 
 /**
@@ -103,6 +107,10 @@ export interface ProfileSaver {
  * without keepalive as soon as nothing else is in flight, and that re-send is
  * confirmed normally. On a real unload the page is gone before then, so the
  * browser copy stays dirty and the next load uploads it.
+ *
+ * settled() resolves once nothing is waiting (scheduled or due) and nothing is in
+ * flight, including after cancel() drops a waiting edit. It stays pending across
+ * the gap between a send finishing and its re-send starting.
  *
  * Failed sends are not retried here (apart from that one re-send); the store
  * retries on the next edit or sync.
@@ -120,6 +128,15 @@ export function createProfileSaver(opts: {
   let inFlight = 0;
   let generation = 0; // bumped by schedule() and cancel()
 
+  let idleWaiters: (() => void)[] = [];
+
+  function resolveIfIdle() {
+    if (inFlight > 0 || waiting !== null) return;
+    const ws = idleWaiters;
+    idleWaiters = [];
+    for (const w of ws) w();
+  }
+
   function clearTimer() {
     if (timer !== null) clearTimeout(timer);
     timer = null;
@@ -129,8 +146,10 @@ export function createProfileSaver(opts: {
     const job = waiting;
     waiting = null;
     due = false;
-    if (!job) return;
-    if (job.account !== opts.currentAccount()) return;
+    if (!job || job.account !== opts.currentAccount()) {
+      resolveIfIdle();
+      return;
+    }
     const overlapped = inFlight > 0;
     const sentAt = generation;
     inFlight++;
@@ -155,6 +174,7 @@ export function createProfileSaver(opts: {
           due = true;
         }
         if (inFlight === 0 && due && waiting) sendWaiting(false);
+        resolveIfIdle();
       }
     });
   }
@@ -175,11 +195,18 @@ export function createProfileSaver(opts: {
       clearTimer();
       sendWaiting(keepalive);
     },
+    settled() {
+      return new Promise<void>((resolve) => {
+        idleWaiters.push(resolve);
+        resolveIfIdle();
+      });
+    },
     cancel() {
       generation++;
       clearTimer();
       waiting = null;
       due = false;
+      resolveIfIdle();
     },
   };
 }
