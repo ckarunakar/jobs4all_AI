@@ -5,8 +5,8 @@
  * notes, and the profile to localStorage. A signed-in user's profile is also
  * kept in sync with their account (/api/profile; see lib/profile/profileSync).
  * Guests never see or store a profile: a guest load starts from a blank one,
- * removes a copy that belongs to an account, and leaves an unclaimed copy as
- * it is for the first account to sign in.
+ * removes a copy that belongs to an account, and leaves an unclaimed copy in
+ * place for the next sign-in's claim rules.
  *
  * TODO(backend): swap localStorage for API calls; keep this action surface.
  */
@@ -421,13 +421,18 @@ export function SwipeStoreProvider({
   // happened after it was queued.
   const versionRef = useRef(0);
   const saverRef = useRef<ProfileSaver | null>(null);
-  // Set while the sign-out action runs; the persist and save effects stand
-  // down so nothing re-creates the removed browser copy.
+  // Set when sign-out starts; while set, the persist and save effects stand
+  // down so nothing writes the browser copy or re-creates it once removed.
+  // Only a failed sign-out clears it: after a successful one it stays set, so
+  // nothing is written between `finish` and the page unloading.
   const signingOutRef = useRef(false);
   const signOutPendingRef = useRef<Promise<void> | null>(null);
   // Bumped when a sign-out fails so the persist effect runs again and
   // rewrites the browser copy even if the restored values equal the rendered ones.
   const [signOutRetry, setSignOutRetry] = useState(0);
+  // Bumped to run the hydration/sync effect again for the same account: it
+  // re-reads the stored copy and makes the sync decision from scratch.
+  const [syncRun, setSyncRun] = useState(0);
   // The account this page's sync confirmed the browser copy belongs to (null
   // = not confirmed: before the decision, or after a failed GET unless the
   // copy was already this account's). Only confirmed edits are saved;
@@ -693,11 +698,12 @@ export function SwipeStoreProvider({
     return () => {
       cancelled = true;
     };
-  }, [sessionEmail, isLoggedIn, accountKey, withKnownScores]);
+  }, [sessionEmail, isLoggedIn, accountKey, withKnownScores, syncRun]);
   /* eslint-enable react-hooks/set-state-in-effect */
 
   useEffect(() => {
-    // Signing out: the browser copy has been removed; nothing is written back.
+    // Signing out: nothing is written. The final save may still be pending
+    // (the browser copy not yet removed); once removed, it stays removed.
     if (signingOutRef.current) return;
     // Signed in, the blob is written as soon as this account's sync decision
     // is applied, not after the (slow) first job fetch: saves no longer wait
@@ -1148,8 +1154,14 @@ export function SwipeStoreProvider({
     (finish: () => Promise<unknown>): Promise<void> => {
       if (signOutPendingRef.current) return signOutPendingRef.current;
       signingOutRef.current = true;
-      // Kept so a failed sign-out can put the page back as it was.
+      // Whether this account's sync decision was applied when sign-out began.
+      // Only then is the shown profile the account's copy rather than a
+      // placeholder, and only then can a failed sign-out put it back as it was.
+      const decided = syncedFor === accountKey;
       const kept = { profile, profileOwner, profileDirty };
+      // The stored blob as read just before the profile is removed
+      // (undefined until then).
+      let storedRaw: string | null | undefined;
       const run = async () => {
         const saver = saverRef.current;
         const job = buildSaveJob();
@@ -1171,6 +1183,7 @@ export function SwipeStoreProvider({
           let blob: Record<string, unknown> = {};
           try {
             const raw = localStorage.getItem(STORAGE_KEY);
+            storedRaw = raw;
             if (raw) {
               const parsed = JSON.parse(raw);
               if (parsed && typeof parsed === "object") blob = parsed;
@@ -1190,16 +1203,34 @@ export function SwipeStoreProvider({
       const pending = run().catch((err) => {
         signingOutRef.current = false;
         signOutPendingRef.current = null;
-        setProfile(kept.profile);
-        setProfileOwner(kept.profileOwner);
-        setProfileDirty(kept.profileDirty);
-        setSignOutRetry((n) => n + 1);
+        if (decided) {
+          setProfile(kept.profile);
+          setProfileOwner(kept.profileOwner);
+          setProfileDirty(kept.profileDirty);
+          setSignOutRetry((n) => n + 1);
+        } else {
+          // What was shown was a placeholder. Put the stored blob back and
+          // run the sync again, so it decides from the stored copy as on a
+          // fresh load. The decision is cleared here, so the persist and save
+          // effects stay closed until the new one is applied.
+          if (storedRaw !== undefined) {
+            try {
+              if (storedRaw === null) localStorage.removeItem(STORAGE_KEY);
+              else localStorage.setItem(STORAGE_KEY, storedRaw);
+            } catch {
+              // storage unavailable — non-fatal
+            }
+          }
+          setSyncedFor(null);
+          confirmedForRef.current = null;
+          setSyncRun((n) => n + 1);
+        }
         throw err;
       });
       signOutPendingRef.current = pending;
       return pending;
     },
-    [buildSaveJob, profile, profileOwner, profileDirty],
+    [buildSaveJob, profile, profileOwner, profileDirty, syncedFor, accountKey],
   );
 
   const reset = useCallback(() => {

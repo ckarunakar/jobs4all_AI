@@ -82,25 +82,28 @@ globalThis.fetch = async (url, init = {}) => {
   };
   calls.push(entry);
   if (url === "/api/profile") {
-    const acct = server.cookieEmail; // the server reads the cookie on arrival
+    // A request reads and writes the server it started on, so a slow PUT
+    // never lands in a later scenario.
+    const srv = server;
+    const acct = srv.cookieEmail; // the server reads the cookie on arrival
     if (method === "GET") {
-      await sleep(server.getDelay);
-      if (server.getMode === "network") throw new TypeError("Failed to fetch");
-      if (server.getMode === "500") return resp(500, { ok: false, error: "Could not load profile." });
+      await sleep(srv.getDelay);
+      if (srv.getMode === "network") throw new TypeError("Failed to fetch");
+      if (srv.getMode === "500") return resp(500, { ok: false, error: "Could not load profile." });
       if (!acct) return resp(401, { ok: false, error: "Not authenticated" });
-      const p = server.profiles[acct];
-      if (server.getMode === "no-email") return resp(200, { ok: true, profile: p ?? null, prefFilters: true });
+      const p = srv.profiles[acct];
+      if (srv.getMode === "no-email") return resp(200, { ok: true, profile: p ?? null, prefFilters: true });
       return resp(200, {
         ok: true,
         email: acct,
         profile: p ? { ...p, email: acct } : null,
-        prefFilters: server.prefFilters[acct] ?? true,
+        prefFilters: srv.prefFilters[acct] ?? true,
         updatedAt: p ? "2026-10-26T00:00:00.000Z" : null,
       });
     }
     if (method === "PUT") {
-      const mode = server.putMode;
-      await sleep(server.putDelay);
+      const mode = srv.putMode;
+      await sleep(srv.putDelay);
       entry.end = now();
       if (mode === "network") {
         entry.result = "network-error";
@@ -122,11 +125,11 @@ globalThis.fetch = async (url, init = {}) => {
       // Like the real validator, the stored profile has no email of its own.
       const rest = { ...body.profile };
       delete rest.email;
-      server.profiles[acct] = rest;
-      if (typeof body.prefFilters === "boolean") server.prefFilters[acct] = body.prefFilters;
+      srv.profiles[acct] = rest;
+      if (typeof body.prefFilters === "boolean") srv.prefFilters[acct] = body.prefFilters;
       entry.result = 200;
       entry.landedIn = acct;
-      return resp(200, { ok: true, email: acct, profile: { ...rest, email: acct }, prefFilters: server.prefFilters[acct] ?? true, updatedAt: "x" });
+      return resp(200, { ok: true, email: acct, profile: { ...rest, email: acct }, prefFilters: srv.prefFilters[acct] ?? true, updatedAt: "x" });
     }
   }
   if (url.startsWith("/api/jobs/tracked")) return resp(200, { ok: true, jobs: [] });
@@ -1116,6 +1119,63 @@ await scenario("W6", "finish rejects: profile restored; retry runs finish again"
   await api.clearProfileAndSignOut(async () => { n++; });
   check("a retry runs finish again", n === 2, n);
   check("the profile is removed from the browser", wiped(), getBlob());
+});
+
+// Sign-out clicked while the profile GET is still pending; the GET answers
+// while `finish` runs, then `finish` rejects.
+async function signOutBeforeSyncFails() {
+  mount({ sessionEmail: A, isLoggedIn: true });
+  await sleep(50);
+  check("signed out before the sync decision", !api.hydrated && gets().length === 1, { hydrated: api.hydrated, gets: gets().length });
+  let rejected = false;
+  try {
+    await api.clearProfileAndSignOut(async () => {
+      await sleep(800);
+      throw new Error("network");
+    });
+  } catch {
+    rejected = true;
+  }
+  check("it rejected", rejected);
+  await sleep(1500);
+}
+
+await scenario("W7", "finish rejects before the sync decision, another account's copy stored: the sync runs again from the stored copy", async () => {
+  freshScenario({ cookieEmail: A, profiles: { [A]: filled("Alice"), [B]: filled("Bob") }, getDelay: 400 });
+  setBlob({ statuses: {}, notes: { j1: "n" }, profile: filled("Bob edited", { email: B }), prefFilters: true, profileOwner: B, profileDirty: true });
+  store.set(`itjobcafe.swipe.imported.${A}`, "1");
+  store.set(`itjobcafe.swipe.imported.${B}`, "1");
+  await signOutBeforeSyncFails();
+  check("the profile GET ran again", gets().length === 2, gets().length);
+  check("A sees A's server copy", api.profile.fullName === "Alice" && api.profile.email === A, api.profile);
+  check("the browser copy is A's server copy, not dirty", getBlob().profileOwner === A && getBlob().profile?.fullName === "Alice" && getBlob().profileDirty === false, getBlob());
+  check("swipe history is kept", getBlob().notes?.j1 === "n", getBlob());
+  api.updateProfile({ school: "MIT" });
+  await sleep(1500);
+  check("A's edit is saved to A", puts().length === 1 && puts()[0].landedIn === A && puts()[0].body.profile.school === "MIT", puts());
+  check("only B's own copy is ever stored under B", writes.every((w) => w.v.profileOwner !== B || (w.v.profile?.fullName === "Bob edited" && w.v.profile?.email === B)), writes.map((w) => [w.v.profileOwner, w.v.profile?.fullName, w.v.profile?.email, w.v.profileDirty]));
+  unmount();
+  calls = [];
+  server.cookieEmail = B;
+  mount({ sessionEmail: B, isLoggedIn: true });
+  check("B hydrates", await waitFor(() => api?.hydrated));
+  await sleep(1300);
+  check("B sees B's server copy and nothing is PUT", api.profile.fullName === "Bob" && puts().length === 0, { shown: api.profile.fullName, puts: puts() });
+  check("B's server profile is untouched", server.profiles[B]?.fullName === "Bob" && !server.profiles[B]?.school, server.profiles[B]);
+});
+
+await scenario("W8", "finish rejects before the sync decision, same account, newer server copy: A sees the server copy and saves edits on top of it", async () => {
+  freshScenario({ cookieEmail: A, profiles: { [A]: filled("Alice new", { school: "Newer" }) }, getDelay: 400 });
+  setBlob({ statuses: {}, notes: {}, profile: filled("Alice old", { email: A, school: "Older" }), prefFilters: true, profileOwner: A, profileDirty: false });
+  store.set(`itjobcafe.swipe.imported.${A}`, "1");
+  await signOutBeforeSyncFails();
+  check("A sees the server copy", api.profile.fullName === "Alice new" && api.profile.school === "Newer", { fullName: api.profile.fullName, school: api.profile.school });
+  check("the browser copy is the server copy, not dirty", getBlob().profileOwner === A && getBlob().profile?.fullName === "Alice new" && getBlob().profileDirty === false, getBlob());
+  check("nothing is PUT before an edit", puts().length === 0, puts());
+  api.updateProfile({ phone: "555" });
+  await sleep(1500);
+  check("one PUT, the edit on top of the server copy", puts().length === 1 && puts()[0].body.profile.fullName === "Alice new" && puts()[0].body.profile.school === "Newer" && puts()[0].body.profile.phone === "555", puts().map((p) => p.body.profile));
+  check("the server keeps the newer fields", server.profiles[A]?.fullName === "Alice new" && server.profiles[A]?.school === "Newer" && server.profiles[A]?.phone === "555", server.profiles[A]);
 });
 
 unmount();
